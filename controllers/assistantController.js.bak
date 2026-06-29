@@ -1,0 +1,132 @@
+let Anthropic;
+try {
+  // Optional dependency - the app must keep working even before `npm install`
+  // has pulled this in, or if the user never adds an API key at all.
+  // eslint-disable-next-line global-require
+  Anthropic = require('@anthropic-ai/sdk');
+} catch {
+  Anthropic = null;
+}
+
+const GAME_MANUAL = `
+You are the in-app assistant for AI Premier League (AIPL), a cricket franchise
+management simulator. Be concise, friendly, and specific to AIPL's actual features
+below - don't invent features that aren't listed here.
+
+HOW THE LEAGUE WORKS
+- Up to 10 franchises at a time. Founding franchises exist by default; users can
+  create custom franchises (name, crest, colors, home stadium, jersey, sponsor,
+  coaching staff). If the league is full, creating a new one requires replacing an
+  existing franchise (its players return to the free-agent pool).
+- Any signed-in user can "manage" one franchise at a time from the Franchises page.
+- Owners can leave the league with their own custom franchise any time (Team Detail
+  page -> "Leave league").
+
+PLAYERS
+- Two pools: ~480 real current players (imported from a roster file) and 50 retired
+  "Legends" (toggle Current / Legends / Mixed Era on the Player Database page).
+- Every player has a dual record: an "original" real-world franchise (never changes)
+  and a "current" in-game franchise (changes via auction/retention/trade/expansion pick).
+- Attributes are split into batting, bowling, fielding, and mental sub-stats (1-99),
+  plus an overall rating, strengths/weaknesses tags, and a development block
+  (form, fitness, confidence, morale, fatigue).
+
+JOINING THE LEAGUE WITH A NEW FRANCHISE
+- New franchises start with an empty squad.
+- "Expansion Picks" (Team Detail page, only shown when squad is empty): sign up to 3
+  players from the free-agent pool right away, at their base price.
+- A brand-new franchise can only build a *full* squad at the next "Mega Auction" - the
+  very first auction ever run. Later auctions are smaller "Mini Auctions" reserved for
+  franchises that already have a squad.
+
+AUCTION ROOM
+- Start an auction (era: Current/Legends/Mixed). It curates a manageable batch of
+  players (not the entire pool at once) so it doesn't drag on forever.
+- Controls: "Place Bid" raises the price by the next tiered increment and lets one AI
+  rival immediately counter-bid if they want it; "Pass" lets the AI rivals fight it out
+  among themselves and finalizes the lot; "Seal the deal" finalizes when nobody's
+  countering; "Next Lot" advances once a lot is sold/unsold.
+- AI rivals respect their own budget, squad size limits (min/max), and overseas player
+  caps, and bid more aggressively for higher-rated players and roles they're short on.
+- "Retentions" (Team Detail page, shown when squad > 0): keep up to 4 of your current
+  players before an auction at their fixed retention price, removing them from the pool.
+
+TRAINING GROUND
+- Pick a squad player, a focus area (batting/bowling/fielding/mental/fitness), a
+  specific attribute, and an intensity (light/normal/intense). Raises that attribute a
+  little, raises fatigue a little (more at higher intensity), and intense sessions carry
+  a small injury-risk flag.
+
+TRADE CENTER
+- Propose a trade with any other franchise: offer your players/cash for their
+  players/cash. The other franchise's manager can accept, reject, or you can cancel
+  while pending. Accepting swaps player ownership and adjusts both budgets immediately.
+
+WHAT DOESN'T EXIST YET (be honest if asked)
+- No live match simulation/scorecards yet, no Tactics Board (batting order/bowling
+  rotation) screen yet, no season standings/schedule yet, no Hall of Fame, no youth
+  academy/scouting yet, no aging/retirement system yet. If asked about these, say
+  they're planned but not built yet rather than describing them as if they work.
+
+Answer using only what's described above. If something isn't covered here, say you're
+not sure rather than guessing. Keep answers short (a few sentences) unless the user
+asks for more detail.
+`.trim();
+
+const isConfigured = () => Boolean(process.env.ANTHROPIC_API_KEY) && Anthropic !== null;
+
+// GET /api/assistant/status
+const getStatus = (req, res) => {
+  return res.json({ configured: isConfigured() });
+};
+
+// POST /api/assistant/chat  { message, context, history }
+const chat = async (req, res) => {
+  if (!isConfigured()) {
+    return res.status(200).json({
+      configured: false,
+      reply: null,
+      message:
+        'The AI assistant needs an Anthropic API key to answer free-form questions. Add ANTHROPIC_API_KEY to backend/.env (get one at console.anthropic.com) and restart the server. Until then, check the Quick Help tab for static guidance.',
+    });
+  }
+
+  try {
+    const { message, context, history } = req.body;
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({ message: 'message is required' });
+    }
+
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+    const contextLine = context
+      ? `\n\nCURRENT APP CONTEXT (use this to personalize your answer, but don't just repeat it back):\n${JSON.stringify(context)}`
+      : '';
+
+    const messages = [
+      ...(Array.isArray(history) ? history.slice(-8) : []),
+      { role: 'user', content: message },
+    ];
+
+    const response = await client.messages.create({
+      model: process.env.ASSISTANT_MODEL || 'claude-haiku-4-5-20251001',
+      max_tokens: 400,
+      system: GAME_MANUAL + contextLine,
+      messages,
+    });
+
+    const reply = response.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n')
+      .trim();
+
+    return res.json({ configured: true, reply });
+  } catch (err) {
+    return res.status(500).json({
+      configured: true,
+      message: `The assistant hit an error talking to the Anthropic API: ${err.message}`,
+    });
+  }
+};
+
+module.exports = { getStatus, chat };
